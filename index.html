@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GraphRAG Visualization</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap');
+        body { 
+            font-family: 'Inter', sans-serif; 
+            margin: 0;
+            background-color: #1a1a1a;
+            color: #f0f0f0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem;
+        }
+        h1 {
+            font-weight: 600;
+        }
+        #upload-form, #render-button {
+            margin-bottom: 2rem;
+        }
+        button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        button:hover {
+            background-color: #0056b3;
+        }
+        #graph-container { 
+            border: 1px solid #333;
+            border-radius: 8px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+            background-color: #2b2b2b;
+        }
+    </style>
+</head>
+<body>
+    <h1>Upload Document for Graph Visualization</h1>
+    <form id="upload-form">
+        <input type="file" id="file-input" required>
+        <button type="submit">Upload and Process</button>
+    </form>
+
+    <button id="render-button" style="display:none;">Render Graph</button>
+
+    <div id="graph-container"></div>
+
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script>
+        document.getElementById('upload-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+
+            const fileInput = document.getElementById('file-input');
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+
+            const uploadResponse = await fetch('/upload', {
+                method: 'POST',
+                body: formData
+            });
+            const uploadResult = await uploadResponse.json();
+
+            if (uploadResult.error) {
+                alert('Upload failed: ' + uploadResult.error);
+                return;
+            }
+            
+            alert(uploadResult.message);
+            document.getElementById('render-button').style.display = 'block';
+        });
+
+        document.getElementById('render-button').addEventListener('click', async () => {
+            const graphResponse = await fetch('/graph_data');
+            const graphData = await graphResponse.json();
+
+            if (graphData.error) {
+                alert('Failed to get graph data: ' + graphData.error);
+                return;
+            }
+            renderGraph(graphData);
+        });
+
+        function renderGraph(data) {
+            const width = 1920;
+            const height = 1080;
+
+            const entityColors = {
+                "PER": "#ff9999",
+                "LOC": "#99ccff",
+                "ORG": "#99ff99",
+                "CONCEPT": "#e6e6fa",
+                "MISC": "#ffcc99"
+            };
+            const defaultColor = "#ccc";
+
+            d3.select("#graph-container").selectAll("*").remove();
+
+            const svg = d3.select("#graph-container").append("svg")
+                .attr("width", width)
+                .attr("height", height)
+                .call(d3.zoom().on("zoom", function (event) {
+                   svg.attr("transform", event.transform)
+                }))
+                .append("g");
+
+            const simulation = d3.forceSimulation(data.nodes)
+                .force("link", d3.forceLink(data.links).id(d => d.id).distance(250))
+                .force("charge", d3.forceManyBody().strength(-350))
+                .force("center", d3.forceCenter(width / 2, height / 2));
+
+            const linkGroup = svg.append("g")
+                .selectAll("g")
+                .data(data.links)
+                .join("g");
+
+            linkGroup.append("path")
+                .attr("stroke-width", 1.5)
+                .attr("stroke", "#999")
+                .attr("marker-end", "url(#arrowhead)");
+
+            linkGroup.append("text")
+                .attr("fill", "#00aaff")
+                .attr("font-size", 10)
+                .attr("font-weight", "bold")
+                .text(d => d.type);
+                
+            // Arrowhead marker
+            svg.append("defs").append("marker")
+                .attr("id", "arrowhead")
+                .attr("viewBox", "-0 -5 10 10")
+                .attr("refX", 25)
+                .attr("refY", 0)
+                .attr("orient", "auto")
+                .attr("markerWidth", 8)
+                .attr("markerHeight", 8)
+                .attr("xoverflow", "visible")
+                .append("svg:path")
+                .attr("d", "M 0,-5 L 10 ,0 L 0,5")
+                .attr("fill", "#999");
+
+            const nodeGroup = svg.append("g")
+                .selectAll("g")
+                .data(data.nodes)
+                .join("g")
+                .call(d3.drag()
+                    .on("start", dragstarted)
+                    .on("drag", dragged)
+                    .on("end", dragended));
+
+            nodeGroup.append("circle")
+                .attr("r", 12)
+                .attr("fill", d => entityColors[d.type] || defaultColor)
+                .attr("stroke", "#1a1a1a")
+                .attr("stroke-width", 2);
+            
+            nodeGroup.append("text")
+                .text(d => `${d.id} (${d.type})`)
+                .attr("x", 18)
+                .attr("y", 5)
+                .attr("fill", "#f0f0f0")
+                .style("font-size", "14px")
+                .style("pointer-events", "none");
+
+            const linkedByIndex = {};
+            data.links.forEach(d => {
+                linkedByIndex[`${d.source.id},${d.target.id}`] = 1;
+            });
+
+            function isConnected(a, b) {
+                return linkedByIndex[`${a.id},${b.id}`] || linkedByIndex[`${b.id},${a.id}`] || a.id === b.id;
+            }
+
+            nodeGroup.on("mouseover", function(event, d) {
+                nodeGroup.style("opacity", o => isConnected(d, o) ? 1 : 0.2);
+                linkGroup.style("opacity", o => o.source === d || o.target === d ? 1 : 0.2);
+                d3.select(this).select("circle").attr("r", 16);
+            }).on("mouseout", function(event, d) {
+                nodeGroup.style("opacity", 1);
+                linkGroup.style("opacity", 1);
+                d3.select(this).select("circle").attr("r", 12);
+            });
+
+            simulation.on("tick", () => {
+                linkGroup.select("path")
+                    .attr("d", function(d) {
+                        return "M" + d.source.x + "," + d.source.y + "L" + d.target.x + "," + d.target.y;
+                    });
+                
+                linkGroup.select("text")
+                    .attr("x", d => (d.source.x + d.target.x) / 2)
+                    .attr("y", d => (d.source.y + d.target.y) / 2);
+
+                nodeGroup.attr("transform", d => `translate(${d.x},${d.y})`);
+            });
+            
+            function dragstarted(event, d) {
+              if (!event.active) simulation.alphaTarget(0.3).restart();
+              d.fx = d.x;
+              d.fy = d.y;
+            }
+
+            function dragged(event, d) {
+              d.fx = event.x;
+              d.fy = event.y;
+            }
+
+            function dragended(event, d) {
+              if (!event.active) simulation.alphaTarget(0);
+              d.fx = null;
+              d.fy = null;
+            }
+        }
+    </script>
+</body>
+</html>
